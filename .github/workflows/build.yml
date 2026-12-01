@@ -51,6 +51,20 @@ jobs:
             "$GITHUB_WORKSPACE/App/KidsMode/bin/kidsplay" \
             "$GITHUB_WORKSPACE/App/KidsMode/bin/fb_reset" \
             "$GITHUB_WORKSPACE/App/KidsMode/"*.sh
+      - name: Verify the new menu code is in the build, stamp the build
+        shell: bash
+        run: |
+          if ! grep -aq "Weekday daily limit" onion/src/kidsMode/kidui; then
+            echo "ERROR: the compiled kidui does not contain the new parent-menu rows."
+            echo "Check that src/kidsMode/videoui.c in this repo is the updated file."
+            exit 1
+          fi
+          echo "kidui contains the new parent-menu rows."
+          {
+            echo "Built from commit: $GITHUB_SHA"
+            echo "Built at (UTC): $(date -u)"
+            echo "videoui.c lines: $(wc -l < src/kidsMode/videoui.c)"
+          } > App/KidsMode/BUILD_INFO.txt
       - name: Upload complete artifact
         uses: actions/upload-artifact@v4
         with:
