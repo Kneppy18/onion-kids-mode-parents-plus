@@ -1,62 +1,43 @@
-# Kids Mode v1.5.0
+# Onion Kids Mode Parents Plus (beta)
 
-This release improves everyday navigation, playback information, audio
-stability and system reliability. It also adds a simpler session-start screen
-for choosing the Kids Mode profile and play timer before opening the carousel.
+> **Beta: still in bug testing.** Tested only on a **Miyoo Mini Flip** running
+> Onion OS. Expect bugs, back up your SD card first, and please report problems
+> by opening an issue.
 
-## What's new
+A fork of [Kids Mode](https://github.com/Veuks/onion-kids-mode) (originally by
+u/daverad, further developed by Veuks) with extra parental controls. Released
+under GPL-3.0. Full details are in the README under "Changes in this fork".
 
-- Added a combined startup screen for selecting the Main or Guest profile and
-  an optional play timer before entering Kids Mode.
-- Holding LEFT or RIGHT now auto-scrolls smoothly through game and media
-  carousels and timer values at one consistent, faster speed.
-- Holding Y during media playback shows the remaining play time first, then
-  alternates every second with the battery level. During the final five
-  minutes, the battery appears first because the timer is already visible.
-- Added the media filename to the playback OSD using the active Onion theme
-  font. Long titles are centred above the progress bar and wrap across up to
-  four lines while keeping the seek indicators clear.
-- The full playback OSD is shown for two seconds when a file starts or resumes.
-  Seek indicators now also disappear correctly after two seconds while paused.
-- Improved brightness and volume handling so rapid adjustments no longer
-  restore an outdated value when switching between controls or profiles.
-- Added clearer volume feedback: orange at high volume, red at very high
-  volume and purple while muted. Adjusting the level while muted no longer
-  turns the sound back on.
-- Increased the KidsPlay audio safety buffer and refined audio startup and
-  shutdown to reduce crackling and micro-dropouts during demanding playback.
-- Corrected unwanted spacing after apostrophes in carousel titles.
-- Disabled the in-game MENU long-press action and vibration. A normal short
-  press still saves and returns directly to the carousel.
-- Prevented concurrent Kids Mode instances from competing for the player or
-  framebuffer, improving recovery from interrupted launches and profile
-  changes.
-- Removed obsolete duplicate runtime files and temporary diagnostic logging.
-- Added an included guide for changing or resetting the parent PIN.
+## What's new compared with Kids Mode
 
-## Included features
+- **Daily play time that resets at midnight**, with separate weekday (30 min)
+  and weekend (60 min) defaults, editable from the parent menu.
+- **Play windows ("bedtime lock")**, editable on the device: weekdays 4 pm-7 pm
+  and weekends 8 am-7 pm by default.
+- **Bonus time**: "Add play time" works even outside the play hours, does not
+  use up the daily allowance, and ends when the added minutes are used.
+- **"Unlimited today"** bypass for trips; it ends at midnight.
+- **Different lock screens**: "Time's up!" when the daily time is used, and
+  "Not play time right now" (with the reopening time) outside the play hours.
+- **One PIN** at "Time's up" opens the parent menu directly.
+- **Blinking warning** during the last 30 seconds of a game.
+- **Rewind** works in games while Kids Mode is locked.
+- **Game rentals**: remove a game from Favorites automatically after 1-14 days,
+  set from the parent menu.
+- The timer is no longer shown at all times.
 
-- Separate Main and Guest environments for favorites, media, game saves,
-  playback positions, carousel selections and artwork caches.
-- Direct Main/Guest profile switching from the PIN-protected parent menu.
-- Shared parent PIN and play timer across both environments.
-- Optional Games-only or Videos-only access and independent media-category
-  visibility controls.
-- Nested media folders, inherited artwork, automatic thumbnail caching and
-  paused-frame screenshots.
-- Tear-free KidsPlay video output, inactivity dimmer, battery display,
-  final-five-minute warning and automatic shutdown after the Time's up screen.
+## Installing
 
-## Updating
-
-1. Download `Kids-Mode.zip` from this release.
+1. Download `Onion-Kids-Mode-Parents-Plus.zip` from this release.
 2. Exit Kids Mode through the parent menu before updating.
 3. Copy the included `App` and `Media` folders to the root of the SD card and
    merge them with the existing folders.
-4. Keep `Saves/KidsMode`, `Saves/KidsProfile`, `Saves/CurrentProfile`,
-   `Saves/MainProfile` and `Saves/GuestProfile`. They contain settings,
-   playback history and save data.
+4. Keep `Saves/KidsMode` and the other `Saves/...Profile` folders. They contain
+   settings, playback history and save data.
 5. Reboot or refresh the Apps list, then launch **Kids Mode**.
 
-Requires Onion OS 4.3 or newer. Read the included README for the full controls,
-media-folder structure, recommended video encoding and PIN recovery instructions.
+## Known limitations
+
+- Beta software, tested on one device model only.
+- The 30-second warning alternates its wording instead of truly flashing.
+- Rewind must still be enabled per core in RetroArch.
