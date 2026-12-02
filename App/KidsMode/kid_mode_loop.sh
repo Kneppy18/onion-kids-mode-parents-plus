@@ -151,6 +151,151 @@ mkdir -p "$backupdir" "$profile_state_dir" "$positions" \
     "$folder_selections_dir" "$artwork_cache_dir" "$videosdir/Imgs"
 timer_state_date="$(date +%Y-%m-%d)"
 
+# ---------------- Daily schedule (weekday / weekend) ------------------------
+# Everything here is changed from the parent menu and stored in
+# schedule_minutes.txt on the SD card (6 lines: weekday minutes, weekend
+# minutes, weekday window start, weekday window end, weekend window start,
+# weekend window end; times are 24-hour HHMM). The defaults below apply until
+# the parent changes them.
+DEFAULT_WEEKDAY_MINUTES=30
+DEFAULT_WEEKEND_MINUTES=60
+DEFAULT_WEEKDAY_PLAY_START=1600   # Mon-Fri: playable 4:00 pm ...
+DEFAULT_WEEKDAY_PLAY_END=1900     # ... until 7:00 pm
+DEFAULT_WEEKEND_PLAY_START=0800   # Sat-Sun: playable 8:00 am ...
+DEFAULT_WEEKEND_PLAY_END=1900     # ... until 7:00 pm
+schedule_file="$backupdir/schedule_minutes.txt"
+bypass_file="$backupdir/bypass_until"           # last bypass day, YYYYMMDD
+rentals_file="$backupdir/rentals.txt"           # "<expiry epoch>|<rompath>"
+
+schedule_default() { # $1 = line number 1..6
+    case "$1" in
+        1) echo "$DEFAULT_WEEKDAY_MINUTES" ;;
+        2) echo "$DEFAULT_WEEKEND_MINUTES" ;;
+        3) echo "$DEFAULT_WEEKDAY_PLAY_START" ;;
+        4) echo "$DEFAULT_WEEKDAY_PLAY_END" ;;
+        5) echo "$DEFAULT_WEEKEND_PLAY_START" ;;
+        6) echo "$DEFAULT_WEEKEND_PLAY_END" ;;
+    esac
+}
+
+# Value of line $1 of the schedule file, or its default when missing/invalid.
+schedule_get() {
+    g_v=""
+    [ -f "$schedule_file" ] &&
+        g_v="$(sed -n "${1}p" "$schedule_file" 2> /dev/null | tr -d '\r')"
+    case "$1" in
+        1 | 2) case "$g_v" in '' | *[!0-9]* | 0) g_v="" ;; esac ;;
+        *) case "$g_v" in [0-2][0-9][0-5][0-9]) ;; *) g_v="" ;; esac ;;
+    esac
+    [ -n "$g_v" ] || g_v="$(schedule_default "$1")"
+    echo "$g_v"
+}
+
+# Set line $1 to value $2, keeping the other five values.
+schedule_set() {
+    ss_1="$(schedule_get 1)"
+    ss_2="$(schedule_get 2)"
+    ss_3="$(schedule_get 3)"
+    ss_4="$(schedule_get 4)"
+    ss_5="$(schedule_get 5)"
+    ss_6="$(schedule_get 6)"
+    case "$1" in
+        1) ss_1="$2" ;;
+        2) ss_2="$2" ;;
+        3) ss_3="$2" ;;
+        4) ss_4="$2" ;;
+        5) ss_5="$2" ;;
+        6) ss_6="$2" ;;
+    esac
+    mkdir -p "$backupdir"
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$ss_1" "$ss_2" "$ss_3" "$ss_4" \
+        "$ss_5" "$ss_6" > "$schedule_file.tmp" &&
+        mv -f "$schedule_file.tmp" "$schedule_file"
+}
+
+schedule_minutes() { # $1 = weekday | weekend
+    if [ "$1" = weekend ]; then schedule_get 2; else schedule_get 1; fi
+}
+
+# Bypass ("vacation mode"): active through the date stored in bypass_file.
+bypass_active() {
+    b=""
+    [ -f "$bypass_file" ] && IFS= read -r b < "$bypass_file"
+    case "$b" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$b" -ge "$(date +%Y%m%d)" ]
+}
+
+hhmm_to_secs() { # $1 = HHMM
+    t_h="${1%??}"
+    t_m="${1#??}"
+    t_h="${t_h#0}"
+    t_m="${t_m#0}"
+    echo $((${t_h:-0} * 3600 + ${t_m:-0} * 60))
+}
+
+now_secs() {
+    n_h="$(date +%H)"
+    n_m="$(date +%M)"
+    n_s="$(date +%S)"
+    n_h="${n_h#0}"
+    n_m="${n_m#0}"
+    n_s="${n_s#0}"
+    echo $((${n_h:-0} * 3600 + ${n_m:-0} * 60 + ${n_s:-0}))
+}
+
+# Seconds until today's play window closes; 0 when outside the window.
+# During a bypass the window does not apply.
+schedule_window_left() {
+    bypass_active && {
+        echo 999999
+        return 0
+    }
+    if [ "$(date +%u)" -le 5 ]; then
+        w_start="$(schedule_get 3)"
+        w_end="$(schedule_get 4)"
+    else
+        w_start="$(schedule_get 5)"
+        w_end="$(schedule_get 6)"
+    fi
+    w_now="$(now_secs)"
+    w_s="$(hhmm_to_secs "$w_start")"
+    w_e="$(hhmm_to_secs "$w_end")"
+    if [ "$w_now" -lt "$w_s" ] || [ "$w_now" -ge "$w_e" ]; then
+        echo 0
+    else
+        echo $((w_e - w_now))
+    fi
+}
+
+# Today's total budget in seconds (daily minutes + bonus added today).
+# During a bypass only hand-added bonus time counts; 0 means unlimited.
+effective_budget() {
+    if bypass_active; then
+        echo "$(state_bonus)"
+        return 0
+    fi
+    if [ "$(date +%u)" -le 5 ]; then
+        echo $(($(schedule_minutes weekday) * 60 + $(state_bonus)))
+    else
+        echo $(($(schedule_minutes weekend) * 60 + $(state_bonus)))
+    fi
+}
+
+# New calendar day: wipe used time and bonus.
+daily_rollover() {
+    d_today="$(date +%Y-%m-%d)"
+    d_disk=""
+    [ -f "$timer_state" ] && IFS= read -r d_disk < "$timer_state"
+    [ "$d_disk" = "$d_today" ] && return 0
+    printf '0\n' > "$timer_runtime_used.rollover" &&
+        mv -f "$timer_runtime_used.rollover" "$timer_runtime_used"
+    mkdir -p "$backupdir"
+    printf '%s\n0\n0\n' "$d_today" > "$timer_state.tmp" &&
+        mv -f "$timer_state.tmp" "$timer_state"
+    rm -f "$timesup_since_file" "$timesup_resume_file" "$timesup_resume_file.tmp"
+    log "New day: daily play time reset."
+}
+
 cfg_pin_hash=""
 cfg_pin_salt=""
 cfg_pin_plain=""
@@ -678,6 +823,16 @@ AWKEOF
     } > "$awkprog"
 
     awk -f "$awkprog" "$racfg" > "$tmpra" && mv -f "$tmpra" "$racfg"
+
+    # Rewind stays available: put back the original rewind hotkey from the
+    # untouched backup (rewind itself must be enabled per core in RetroArch).
+    orig_rewind="$(grep -E '^[[:space:]]*input_rewind_btn[[:space:]]*=' \
+        "$rabackup" 2> /dev/null | tail -n 1)"
+    if [ -n "$orig_rewind" ]; then
+        grep -vE '^[[:space:]]*input_rewind_btn[[:space:]]*=' "$racfg" > "$tmpra" &&
+            printf '%s\n' "$orig_rewind" >> "$tmpra" &&
+            mv -f "$tmpra" "$racfg"
+    fi
     rm -f "$awkprog"
     log "RetroArch kiosk lock applied (direct-key lookup, duplicates locked)."
 }
@@ -1020,14 +1175,14 @@ state_persist() { # $1 used, $2 bonus
             IFS= read -r timer_disk_used
             IFS= read -r timer_disk_bonus
         } < "$timer_state"
-        if [ "$timer_disk_day" = "$timer_state_date" ] &&
+        if [ "$timer_disk_day" = "$(date +%Y-%m-%d)" ] &&
             [ "$timer_disk_used" = "$1" ] &&
             [ "$timer_disk_bonus" = "$2" ]; then
             return 0
         fi
     fi
     mkdir -p "$backupdir"
-    printf '%s\n%s\n%s\n' "$timer_state_date" "$1" "$2" > "$timer_state.tmp" &&
+    printf '%s\n%s\n%s\n' "$(date +%Y-%m-%d)" "$1" "$2" > "$timer_state.tmp" &&
         mv -f "$timer_state.tmp" "$timer_state"
 }
 
@@ -1038,22 +1193,26 @@ state_write() { # $1 used, $2 bonus
 }
 
 checkpoint_timer_state() {
+    daily_rollover
     [ -f "$timer_runtime_used" ] || return 0
     state_persist "$(state_used)" "$(state_bonus)"
 }
 
 # Recompute and publish remaining seconds right now (clamped to >= 0;
 # file absent = timer off). Called by the ticker and after menu changes.
-# NB: the budget is per SESSION (set at arm / extended via Add play time);
-# there is no daily reset — a new arm starts a fresh budget.
+# The budget is per DAY (weekday/weekend minutes + bonus) and is further
+# limited by the play window; both reset/apply automatically.
 update_remaining_now() {
-    budget=$(($(get_timer_minutes) * 60 + $(state_bonus)))
+    daily_rollover
+    budget="$(effective_budget)"
     if [ "$budget" -le 0 ]; then
         rm -f "$remaining_file" "$timesup_since_file"
         return 0
     fi
     rem=$((budget - $(state_used)))
     [ "$rem" -lt 0 ] && rem=0
+    wl="$(schedule_window_left)"
+    [ "$wl" -lt "$rem" ] && rem="$wl"
     echo "$rem" > "$remaining_file"
     if [ "$rem" -eq 0 ]; then
         if [ ! -f "$timesup_since_file" ]; then
@@ -1107,6 +1266,19 @@ pin_message() {
         for _i in 1 2 3 4 5; do
             sendUDP "SHOW_MSG $1" > /dev/null 2>&1
             sleep 2
+        done
+    ) &
+}
+
+# Blinking last-30-seconds warning: RetroArch's OSD cannot flash, so alternate
+# two wordings once a second for 10 s (one ticker interval).
+flash_message() {
+    (
+        for _i in 1 2 3 4 5; do
+            sendUDP "SHOW_MSG $1" > /dev/null 2>&1
+            sleep 1
+            sendUDP "SHOW_MSG !! $1 !!" > /dev/null 2>&1
+            sleep 1
         done
     ) &
 }
@@ -1165,7 +1337,8 @@ ticker_loop() {
         [ -f "$flagfile" ] || break
         [ -f /tmp/shutting_down ] && break
 
-        budget=$(($(get_timer_minutes) * 60 + $(state_bonus)))
+        daily_rollover
+        budget="$(effective_budget)"
         if [ "$budget" -le 0 ]; then
             rm -f "$remaining_file" "$timesup_since_file"
             continue
@@ -1191,6 +1364,8 @@ ticker_loop() {
         fi
         rem=$((budget - used))
         [ "$rem" -lt 0 ] && rem=0
+        wl="$(schedule_window_left)"
+        [ "$wl" -lt "$rem" ] && rem="$wl"
         echo "$rem" > "$remaining_file"
         if [ "$rem" -eq 0 ]; then
             if [ ! -f "$timesup_since_file" ]; then
@@ -1216,7 +1391,10 @@ ticker_loop() {
             # coordinates — rotated 180° from the viewed image — so they
             # only produce a brief flipped flash. Not used during games.)
             if [ "$rem" -gt 0 ]; then
-                if [ "$rem_min" -le 5 ]; then
+                if [ "$rem" -le 30 ]; then
+                    # Last 30 seconds: blinking warning
+                    flash_message "$rem sec left - save your game!"
+                elif [ "$rem_min" -le 5 ]; then
                     # Last 5 minutes: countdown stays pinned on screen
                     pin_message "$rem_min min"
                 elif [ "$rem_min" != "$last_notified_min" ] &&
@@ -1621,6 +1799,75 @@ remove_fav_shortcut() {
     fi
 }
 
+# ------------------------------ game rentals --------------------------------
+# rentals.txt holds one "<expiry epoch>|<rompath>" line per rented game. When
+# the expiry passes, the game is removed from Onion's Favorites (so Kids Mode
+# no longer lists it). The ROM and the child's saves are not touched; adding
+# the game back to Favorites restores it with its progress. A line may also be
+# written by hand as "<days>|<rompath>" (days < 100000); it is stamped with its
+# expiry time the first time it is seen.
+
+# Parent menu: rent the highlighted game for $1 days (0 = cancel the rental).
+set_game_rental() {
+    rent_days="$1"
+    case "$rent_days" in '' | *[!0-9]*) return 0 ;; esac
+    rent_path="$(sed -n 1p "$game_selection_file" 2> /dev/null)"
+    rent_label=""
+    if [ -n "$rent_path" ] && [ -f "$favfile" ]; then
+        rent_label="$(jq -r --arg p "$rent_path" \
+            'select(.rompath == $p) | .label' "$favfile" 2> /dev/null | head -n 1)"
+    fi
+    if [ -z "$rent_label" ]; then
+        infoPanel -t "Rentals" -m "Highlight a game in the\ncarousel first." --auto
+        log "Rental request ignored; no matching favorite for: $rent_path"
+        return 0
+    fi
+    mkdir -p "$backupdir"
+    tmp_rentals="$rentals_file.tmp.$$"
+    : > "$tmp_rentals"
+    if [ -f "$rentals_file" ]; then
+        # Drop any earlier rental line for this same game
+        awk -F'|' -v p="$rent_path" '
+            { i = index($0, "|"); if (substr($0, i + 1) != p) print }
+        ' "$rentals_file" > "$tmp_rentals"
+    fi
+    if [ "$rent_days" -gt 0 ]; then
+        printf '%s|%s\n' "$(($(date +%s) + rent_days * 86400))" "$rent_path" \
+            >> "$tmp_rentals"
+        mv -f "$tmp_rentals" "$rentals_file"
+        log "Rental set: $rent_label for $rent_days day(s)."
+        infoPanel -t "Rentals" -m "$rent_label\nrented for $rent_days day(s)." --auto
+    else
+        mv -f "$tmp_rentals" "$rentals_file"
+        log "Rental canceled: $rent_label"
+        infoPanel -t "Rentals" -m "$rent_label\nrental canceled." --auto
+    fi
+}
+
+expire_rentals() {
+    [ -f "$rentals_file" ] || return 0
+    now="$(date +%s)"
+    out="$rentals_file.tmp.$$"
+    : > "$out"
+    cr="$(printf '\r')"
+    while IFS='|' read -r when rpath || [ -n "$when" ]; do
+        rpath="${rpath%$cr}"
+        [ -n "$when" ] && [ -n "$rpath" ] || continue
+        case "$when" in *[!0-9]*) continue ;; esac
+        [ "$when" -lt 100000 ] && when=$((now + when * 86400))
+        if [ "$now" -ge "$when" ] && [ -f "$favfile" ] &&
+            jq -c --arg p "$rpath" 'select(.rompath != $p)' \
+                "$favfile" > "$favfile.tmp.$$" 2> /dev/null &&
+            mv -f "$favfile.tmp.$$" "$favfile"; then
+            log "Rental expired; removed from favorites: $rpath"
+        else
+            rm -f "$favfile.tmp.$$"
+            printf '%s|%s\n' "$when" "$rpath" >> "$out"
+        fi
+    done < "$rentals_file"
+    mv -f "$out" "$rentals_file"
+}
+
 ensure_fav_shortcut() {
     repair_favourites
 
@@ -1900,6 +2147,12 @@ parent_menu() {
             --floor "$menu_floor" \
             --lock-floor "$lock_val" \
             --allow-save-states "$states_val" \
+            --weekday-min "$(schedule_minutes weekday)" \
+            --weekend-min "$(schedule_minutes weekend)" \
+            --wd-start "$(schedule_get 3)" \
+            --wd-end "$(schedule_get 4)" \
+            --we-start "$(schedule_get 5)" \
+            --we-end "$(schedule_get 6)" \
             --switch-profile "$switch_profile_arg" \
             --show-stories "$show_stories_value" \
             --show-movies "$show_movies_value" \
@@ -1994,17 +2247,17 @@ parent_menu() {
                 return 0
                 ;;
             NOTIMER)
-                # Turn the play timer off entirely: clear the configured
-                # minutes AND any bonus, so nothing keeps a budget alive.
-                # The kid can play with no limit until re-armed or time is
-                # added again.
+                # Bypass ("vacation mode") for the rest of today: no daily
+                # limit and no play window. Time added afterwards with "Add
+                # play time" becomes the only limit. Ends at midnight, or
+                # when Kids Mode is re-armed.
                 stop_ticker
-                set_timer_minutes 0
                 state_write 0 0
+                printf '%s\n' "$(date +%Y%m%d)" > "$bypass_file"
                 update_remaining_now
                 start_ticker
                 rm -f "$timesup_resume_file" "$timesup_resume_file.tmp"
-                log "Play timer turned off from the parent menu."
+                log "Time limits bypassed for today from the parent menu."
                 continue
                 ;;
             ADDTIME)
@@ -2033,6 +2286,51 @@ parent_menu() {
                         continue
                         ;;
                 esac
+                ;;
+            SETWEEKDAY | SETWEEKEND)
+                case "$menu_arg" in '' | *[!0-9]* | 0) continue ;; esac
+                [ "$menu_arg" -gt 120 ] && menu_arg=120
+                if [ "$menu_action" = SETWEEKDAY ]; then
+                    schedule_set 1 "$menu_arg"
+                else
+                    schedule_set 2 "$menu_arg"
+                fi
+                update_remaining_now
+                log "Daily play time set: weekday $(schedule_get 1) min, weekend $(schedule_get 2) min."
+                continue
+                ;;
+            SETWDSTART | SETWDEND | SETWESTART | SETWEEND)
+                case "$menu_arg" in
+                    [0-2][0-9][0-5][0-9]) ;;
+                    *) continue ;;
+                esac
+                case "$menu_action" in
+                    SETWDSTART) win_idx=3; win_pair=4 ;;
+                    SETWDEND) win_idx=4; win_pair=3 ;;
+                    SETWESTART) win_idx=5; win_pair=6 ;;
+                    SETWEEND) win_idx=6; win_pair=5 ;;
+                esac
+                win_other="$(schedule_get "$win_pair")"
+                if [ "$win_idx" = 3 ] || [ "$win_idx" = 5 ]; then
+                    new_ws="$menu_arg"
+                    new_we="$win_other"
+                else
+                    new_ws="$win_other"
+                    new_we="$menu_arg"
+                fi
+                if [ "$(hhmm_to_secs "$new_ws")" -ge "$(hhmm_to_secs "$new_we")" ]; then
+                    infoPanel -t "Play window" -m "The start time must be\nbefore the end time." --auto
+                    log "Play window change rejected: $new_ws-$new_we."
+                    continue
+                fi
+                schedule_set "$win_idx" "$menu_arg"
+                update_remaining_now
+                log "Play window set: weekday $(schedule_get 3)-$(schedule_get 4), weekend $(schedule_get 5)-$(schedule_get 6)."
+                continue
+                ;;
+            RENTAL)
+                set_game_rental "$menu_arg"
+                continue
                 ;;
             SWITCHPROFILE)
                 case "$menu_arg" in
@@ -2557,33 +2855,14 @@ play_video() {
 }
 
 disable_timer_and_resume_timesup() {
-    resume_kind=""
-    [ -f "$timesup_resume_file" ] &&
-        resume_kind="$(sed -n 1p "$timesup_resume_file" 2> /dev/null)"
+    # The PIN entered on the "Time's up" screen opens the parent menu directly
+    # (no second PIN). Nothing is reset here: add time or use "Turn off timer"
+    # from the menu.
     rm -f "$timesup_resume_file" "$timesup_resume_file.tmp" \
         "$timesup_since_file"
-
-    # Stop the zero-budget ticker before changing both persistent values, then
-    # restart it in timer-off mode so a later parent-menu change still works.
-    stop_ticker
-    set_timer_minutes 0
-    state_write 0 0
     update_remaining_now
-    start_ticker
-    log "Time's-up PIN accepted; timer disabled; returning to $resume_kind."
-
-    case "$resume_kind" in
-        parent)
-            # Reopen the authenticated parent menu once, without asking for
-            # a second PIN. The main loop consumes this in its next pass.
-            reopen_parent_menu_requested=1
-            ;;
-        *)
-            # Media and games both return to their saved carousel selection.
-            # Old "video"/"game" markers from an earlier build deliberately
-            # fall through here too, so updating cannot relaunch content.
-            ;;
-    esac
+    log "Time's-up PIN accepted; opening the parent menu."
+    reopen_parent_menu_requested=1
 }
 
 cmd_run() {
@@ -2684,6 +2963,7 @@ cmd_run() {
 
     while [ -f "$flagfile" ]; do
         check_off_order "End"
+        expire_rentals
 
         if [ "$reopen_parent_menu_requested" = 1 ]; then
             reopen_parent_menu_requested=0
@@ -2982,8 +3262,13 @@ cmd_arm() {
             return 1
         fi
     fi
-    set_timer_minutes "$profile_timer_choice"
-    state_write 0 0
+    # Daily budget: re-arming on the same day keeps the time already used.
+    # Leaving bypass starts today's counters fresh.
+    if bypass_active; then
+        state_write 0 0
+    fi
+    rm -f "$bypass_file"
+    daily_rollover
     update_remaining_now
     rm -f "$timesup_resume_file" "$timesup_resume_file.tmp" \
         "$parent_menu_active_file"
@@ -2996,7 +3281,7 @@ cmd_arm() {
     touch "$flagfile"
     # Flush writes after launch without holding the timer screen on display.
     (sleep 2; sync) &
-    log "Kids Mode armed (timer: $(get_timer_minutes) min)."
+    log "Kids Mode armed (weekday $(schedule_minutes weekday) min, weekend $(schedule_minutes weekend) min per day)."
 
     cmd_run
 }
