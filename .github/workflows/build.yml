@@ -100,12 +100,13 @@ jobs:
             App/KidsMode/bin/kidsplay App/KidsMode/bin/fb_reset \
             App/KidsMode/*.sh
           cp README.md App/KidsMode/
-          zip -r Kids-Mode.zip App/KidsMode \
+          zip -r Onion-Kids-Mode-Parents-Plus.zip App/KidsMode \
             Media/KidsMode/Main Media/KidsMode/Guest
       - name: Attach to release
         uses: softprops/action-gh-release@v2
         with:
-          name: Kids Mode ${{ github.ref_name }}
+          name: Onion Kids Mode Parents Plus ${{ github.ref_name }}
           body_path: .github/release-notes.md
+          prerelease: true
           files: |
-            Kids-Mode.zip
+            Onion-Kids-Mode-Parents-Plus.zip
