@@ -1,4 +1,19 @@
-# Kids Mode for Onion OS
+# Onion Kids Mode Parents Plus
+
+> **Beta — still in bug testing.** This is a modified fork of
+> [Kids Mode](https://github.com/Veuks/onion-kids-mode) for Onion OS, with extra
+> parental controls (daily limits, play hours, bonus time, rentals and more; see
+> [Changes in this fork](#changes-in-this-fork)). It has so far been tested only
+> on a **Miyoo Mini Flip** running Onion OS. It may behave differently on other
+> devices, so please expect bugs, keep a backup of your SD card, and report
+> anything you find by opening an issue.
+
+Onion Kids Mode Parents Plus is built on the open-source Kids Mode app (originally
+by u/daverad, with further development by Veuks) and is released under the same
+GPL-3.0 license. The rest of this document is the original Kids Mode
+documentation plus a section describing what this fork changes.
+
+## Kids Mode for Onion OS
 
 Kids Mode combines games, videos and audio in one simple, protected launcher
 for the Miyoo Mini and Miyoo Mini Plus. It is designed for young children:
@@ -314,17 +329,21 @@ docker run --rm -v "$PWD/Onion":/root/workspace \
 
 ## Changes in this fork
 
+_Beta: tested on a Miyoo Mini Flip only; still in bug testing._
+
 This fork adds family-schedule controls aimed at a games-only device. Everything below is new relative to the upstream project; the changes are shell-script edits plus a small addition to the parent menu in `src/kidsMode/videoui.c`.
 
 - **Daily play time that resets every midnight**, with separate **weekday** (default 30 min) and **weekend** (default 60 min) limits. Both can be changed from the parent menu (*Weekday daily limit*, *Weekend daily limit*; 5-120 min). They are stored in `Saves/KidsMode/schedule_minutes.txt` (lines 1-2).
 - **Play windows ("bedtime lock").** Outside the window the device shows *Time's up!* regardless of minutes left. Defaults: weekdays 4:00 pm-7:00 pm, weekends 8:00 am-7:00 pm. Change them from the parent menu (*Weekday play from/until*, *Weekend play from/until*, 15-minute steps; a start time that is not before the end time is rejected). They are stored in `Saves/KidsMode/schedule_minutes.txt` (lines 3-6, 24-hour `HHMM`). Check that the device clock keeps the time across a full power-off.
-- **Bypass ("vacation mode").** *Add play time* set to *Unlimited today* removes the daily limit and the play window for the rest of the day. Time added afterwards with *Add play time* then becomes the only limit (for example, 20 minutes in the car). The bypass ends at midnight, or when Kids Mode is re-armed. For a trip, write the last day (`YYYYMMDD`, for example `20261226`) into `Saves/KidsMode/bypass_until`.
+- **Bonus time.** *Add play time* (5 to 120 minutes) is a separate pool of extra minutes. It works even outside the play window and never uses up the daily allowance: it is only spent when normal play is not available (window closed or allowance used), and any unused bonus is cleared at midnight. Example: at 9pm, add 20 minutes and he gets exactly 20 minutes; the next day's allowance is untouched.
+- **Different lock messages.** If play is locked because the daily time is used up, the screen says "Time's up!". If it is locked because it is outside the play hours, it says "Not play time right now" and when play opens again.
+- **Bypass ("vacation mode").** *Add play time* set to *Unlimited today* removes the daily limit, the play window and any bonus limit for the rest of the day. For a limited vacation session (for example 20 minutes in the car), just add that many minutes instead. The bypass ends at midnight, or when Kids Mode is re-armed. For a trip, write the last day (`YYYYMMDD`) into `Saves/KidsMode/bypass_until`.
 - **One PIN at "Time's up".** The PIN entered on the *Time's up!* screen opens the parent menu directly.
 - **Blinking warning** ("NN sec left - save your game!") during the last 30 seconds of a game. It is drawn with RetroArch's on-screen message line, so it alternates wording rather than truly flashing.
 - **Rewind allowed in games.** The original rewind hotkey is restored while the lock is active. Rewind itself must still be enabled per core in RetroArch.
 - **Game rentals.** *Rent current game* (parent menu) removes the highlighted game from Onion's Favorites after 1-14 days (0 cancels). Rentals live in `Saves/KidsMode/rentals.txt` as `<expiry epoch>|<rompath>`; a hand-written `<days>|<rompath>` line is also accepted. Only the Favorites entry is removed: the ROM and the child's saves are untouched, so adding the game back to Favorites restores it with its progress.
 
-Notes: the *Play timer* picker on the start screen is no longer used (limits come from the schedule above). Time added with *Add play time* does not extend the play window; use *Unlimited today* for that. The status line in the parent menu now appears in the header ("Parent Menu - N min left").
+Notes: the *Play timer* picker on the start screen is no longer used (limits come from the schedule above). The status line in the parent menu now appears in the header ("Parent Menu - N min left").
 
 These changes were developed with AI assistance (Claude). They were checked by running the schedule and rental logic against a simulated clock, but the menu changes were not compiled or tested on hardware by the author of this note; please test on your device first.
 
