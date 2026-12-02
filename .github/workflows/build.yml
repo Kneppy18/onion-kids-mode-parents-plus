@@ -60,10 +60,18 @@ jobs:
             exit 1
           fi
           echo "kidui contains the new parent-menu rows."
+          if ! grep -q "flash_message" App/KidsMode/kid_mode_loop.sh ||
+             ! grep -q "schedule_minutes" App/KidsMode/kid_mode_loop.sh; then
+            echo "ERROR: App/KidsMode/kid_mode_loop.sh is not the updated script."
+            echo "Upload the new kid_mode_loop.sh into App/KidsMode in this repo."
+            exit 1
+          fi
+          echo "kid_mode_loop.sh is the updated script."
           {
             echo "Built from commit: $GITHUB_SHA"
             echo "Built at (UTC): $(date -u)"
             echo "videoui.c lines: $(wc -l < src/kidsMode/videoui.c)"
+            echo "kid_mode_loop.sh lines: $(wc -l < App/KidsMode/kid_mode_loop.sh)"
           } > App/KidsMode/BUILD_INFO.txt
       - name: Upload complete artifact
         uses: actions/upload-artifact@v4
