@@ -93,6 +93,8 @@ loop_lock_owner="$loop_lock_dir/owner"
 
 timer_state="$backupdir/timer_state.txt" # 3 lines: day / used seconds / bonus seconds
 timer_runtime_used=/tmp/kidsmode_timer_used
+timer_runtime_bonus=/tmp/kidsmode_timer_bonus
+lock_reason_file=/tmp/kidsmode_lock_reason
 # The PIN also lives in kidmode.json inside the app folder, which an app
 # update replaces. Keep a copy outside so updating while armed can't cause
 # a lockout (see restore_pin_backup).
@@ -269,19 +271,94 @@ schedule_window_left() {
 
 # Today's total budget in seconds (daily minutes + bonus added today).
 # During a bypass only hand-added bonus time counts; 0 means unlimited.
-effective_budget() {
-    if bypass_active; then
-        echo "$(state_bonus)"
-        return 0
-    fi
+# Today's daily allotment in minutes (weekday or weekend).
+daily_minutes_today() {
     if [ "$(date +%u)" -le 5 ]; then
-        echo $(($(schedule_minutes weekday) * 60 + $(state_bonus)))
+        schedule_minutes weekday
     else
-        echo $(($(schedule_minutes weekend) * 60 + $(state_bonus)))
+        schedule_minutes weekend
     fi
 }
 
-# New calendar day: wipe used time and bonus.
+# Seconds of play available right now; -1 = unlimited (bypass).
+#  - Normal play: needs the play window open AND daily time left.
+#  - Bonus time ("Add play time") is a separate pool. It is only spent when
+#    normal play is NOT available (outside the window, or allotment used up),
+#    it works regardless of the window, and it never touches the allotment.
+# "4:00 PM" from HHMM
+hhmm_12h() {
+    h12_h="${1%??}"
+    h12_m="${1#??}"
+    h12_h="${h12_h#0}"
+    h12_h="${h12_h:-0}"
+    h12_ap=AM
+    [ "$h12_h" -ge 12 ] && h12_ap=PM
+    h12_h=$((h12_h % 12))
+    [ "$h12_h" -eq 0 ] && h12_h=12
+    echo "$h12_h:$h12_m $h12_ap"
+}
+
+# Next time play opens up again, e.g. "4:00 PM" (only called when the window
+# is closed): later today if it hasn't opened yet, else tomorrow's opening.
+next_open_text() {
+    no_dow="$(date +%u)"
+    if [ "$no_dow" -le 5 ]; then no_s="$(schedule_get 3)"; else no_s="$(schedule_get 5)"; fi
+    if [ "$(now_secs)" -ge "$(hhmm_to_secs "$no_s")" ]; then
+        no_dow=$((no_dow % 7 + 1))
+        if [ "$no_dow" -le 5 ]; then no_s="$(schedule_get 3)"; else no_s="$(schedule_get 5)"; fi
+    fi
+    hhmm_12h "$no_s"
+}
+
+# Why is play locked right now? Written for the Time's up screen and the
+# in-game message: "time" = today's play time is used up,
+# "window" = outside the allowed hours (second line: when it opens again).
+write_lock_reason() {
+    lr_daily=$(($(daily_minutes_today) * 60 - $(state_used)))
+    if [ "$lr_daily" -le 0 ] || [ "$(schedule_window_left)" -gt 0 ]; then
+        printf 'time\n\n' > "$lock_reason_file"
+    else
+        printf 'window\n%s\n' "$(next_open_text)" > "$lock_reason_file"
+    fi
+}
+
+compute_remaining() {
+    if bypass_active; then
+        echo -1
+        return 0
+    fi
+    c_daily=$(($(daily_minutes_today) * 60 - $(state_used)))
+    [ "$c_daily" -lt 0 ] && c_daily=0
+    c_win="$(schedule_window_left)"
+    [ "$c_win" -lt "$c_daily" ] && c_daily="$c_win"
+    [ "$c_daily" -lt 0 ] && c_daily=0
+    echo $((c_daily + $(state_bonus)))
+}
+
+# One 10-second tick of play: spend today's allotment while normal play is
+# available, otherwise spend bonus time. Nothing is spent when locked out.
+account_tick() {
+    tk_daily=$(($(daily_minutes_today) * 60 - $(state_used)))
+    tk_win="$(schedule_window_left)"
+    [ "$tk_win" -lt "$tk_daily" ] && tk_daily="$tk_win"
+    tk_bonus="$(state_bonus)"
+    if [ "$tk_daily" -gt 0 ]; then
+        tk_used=$(($(state_used) + 10))
+        tk_cap=$(($(daily_minutes_today) * 60))
+        [ "$tk_used" -gt "$tk_cap" ] && tk_used="$tk_cap"
+        printf '%s\n' "$tk_used" > "$timer_runtime_used.tick" &&
+            mv -f "$timer_runtime_used.tick" "$timer_runtime_used"
+    elif [ "$tk_bonus" -gt 0 ]; then
+        tk_bonus=$((tk_bonus - 10))
+        [ "$tk_bonus" -lt 0 ] && tk_bonus=0
+        printf '%s\n' "$tk_bonus" > "$timer_runtime_bonus.tick" &&
+            mv -f "$timer_runtime_bonus.tick" "$timer_runtime_bonus"
+    else
+        return 0
+    fi
+    timer_checkpoint_elapsed=$((timer_checkpoint_elapsed + 10))
+}
+
 daily_rollover() {
     d_today="$(date +%Y-%m-%d)"
     d_disk=""
@@ -289,6 +366,7 @@ daily_rollover() {
     [ "$d_disk" = "$d_today" ] && return 0
     printf '0\n' > "$timer_runtime_used.rollover" &&
         mv -f "$timer_runtime_used.rollover" "$timer_runtime_used"
+    rm -f "$timer_runtime_bonus"
     mkdir -p "$backupdir"
     printf '%s\n0\n0\n' "$d_today" > "$timer_state.tmp" &&
         mv -f "$timer_state.tmp" "$timer_state"
@@ -1156,7 +1234,9 @@ state_used() {
 }
 state_bonus() {
     v=""
-    if [ -f "$timer_state" ]; then
+    if [ -f "$timer_runtime_bonus" ]; then
+        IFS= read -r v < "$timer_runtime_bonus"
+    elif [ -f "$timer_state" ]; then
         {
             IFS= read -r _timer_day
             IFS= read -r _timer_used
@@ -1189,32 +1269,31 @@ state_persist() { # $1 used, $2 bonus
 state_write() { # $1 used, $2 bonus
     printf '%s\n' "$1" > "$timer_runtime_used.parent" &&
         mv -f "$timer_runtime_used.parent" "$timer_runtime_used"
+    printf '%s\n' "$2" > "$timer_runtime_bonus.parent" &&
+        mv -f "$timer_runtime_bonus.parent" "$timer_runtime_bonus"
     state_persist "$1" "$2"
 }
 
 checkpoint_timer_state() {
     daily_rollover
-    [ -f "$timer_runtime_used" ] || return 0
+    [ -f "$timer_runtime_used" ] || [ -f "$timer_runtime_bonus" ] || return 0
     state_persist "$(state_used)" "$(state_bonus)"
 }
 
 # Recompute and publish remaining seconds right now (clamped to >= 0;
 # file absent = timer off). Called by the ticker and after menu changes.
-# The budget is per DAY (weekday/weekend minutes + bonus) and is further
-# limited by the play window; both reset/apply automatically.
+# The daily allotment (weekday/weekend minutes) is further limited by the play
+# window. Bonus time is a separate pool that ignores both (see compute_remaining).
 update_remaining_now() {
     daily_rollover
-    budget="$(effective_budget)"
-    if [ "$budget" -le 0 ]; then
+    rem="$(compute_remaining)"
+    if [ "$rem" -lt 0 ]; then
         rm -f "$remaining_file" "$timesup_since_file"
         return 0
     fi
-    rem=$((budget - $(state_used)))
-    [ "$rem" -lt 0 ] && rem=0
-    wl="$(schedule_window_left)"
-    [ "$wl" -lt "$rem" ] && rem="$wl"
     echo "$rem" > "$remaining_file"
     if [ "$rem" -eq 0 ]; then
+        write_lock_reason
         if [ ! -f "$timesup_since_file" ]; then
             date +%s > "$timesup_since_file.tmp"
             mv -f "$timesup_since_file.tmp" "$timesup_since_file"
@@ -1310,7 +1389,11 @@ save_quit_game() {
     # The game selection is already persisted before launch. Keep that
     # carousel position, but do not relaunch the game after the parent PIN.
     mark_timesup_resume carousel
-    notify_game "Time's up! Saving your game..."
+    if [ -f "$lock_reason_file" ] && [ "$(head -n 1 "$lock_reason_file")" = window ]; then
+        notify_game "Play hours are over. Saving your game..."
+    else
+        notify_game "Time's up! Saving your game..."
+    fi
     sleep 2
     if pgrep retroarch > /dev/null 2>&1; then
         sendUDP QUIT
@@ -1338,36 +1421,25 @@ ticker_loop() {
         [ -f /tmp/shutting_down ] && break
 
         daily_rollover
-        budget="$(effective_budget)"
-        if [ "$budget" -le 0 ]; then
+        if bypass_active; then
             rm -f "$remaining_file" "$timesup_since_file"
             continue
         fi
 
-        previous_used="$(state_used)"
-        used=$((previous_used + 10))
-        [ "$used" -gt "$budget" ] && used="$budget"
-        # The live counter belongs in tmpfs. Persist once a minute (and on
+        # The live counters belong in tmpfs. Persist once a minute (and on
         # every controlled stop) instead of rewriting FAT metadata six times
         # per minute. A sudden total power loss can therefore restore at most
         # 50 seconds of already-counted play time. Suspend keeps the live
-        # counter in RAM; controlled exit and shutdown checkpoint it to SD.
-        if [ "$used" -gt "$previous_used" ]; then
-            printf '%s\n' "$used" > "$timer_runtime_used.ticker" &&
-                mv -f "$timer_runtime_used.ticker" "$timer_runtime_used"
-            timer_checkpoint_elapsed=$((timer_checkpoint_elapsed + 10))
-            if [ "$timer_checkpoint_elapsed" -ge 60 ] ||
-                [ "$used" -eq "$budget" ]; then
-                state_persist "$used" "$(state_bonus)"
-                timer_checkpoint_elapsed=0
-            fi
+        # counters in RAM; controlled exit and shutdown checkpoint them to SD.
+        account_tick
+        rem="$(compute_remaining)"
+        if [ "$timer_checkpoint_elapsed" -ge 60 ] || [ "$rem" -eq 0 ]; then
+            state_persist "$(state_used)" "$(state_bonus)"
+            timer_checkpoint_elapsed=0
         fi
-        rem=$((budget - used))
-        [ "$rem" -lt 0 ] && rem=0
-        wl="$(schedule_window_left)"
-        [ "$wl" -lt "$rem" ] && rem="$wl"
         echo "$rem" > "$remaining_file"
         if [ "$rem" -eq 0 ]; then
+            write_lock_reason
             if [ ! -f "$timesup_since_file" ]; then
                 date +%s > "$timesup_since_file.tmp"
                 mv -f "$timesup_since_file.tmp" "$timesup_since_file"
