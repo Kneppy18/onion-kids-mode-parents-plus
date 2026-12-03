@@ -3437,10 +3437,34 @@ static void renderTimesUp(void)
     theme_renderHeader(screen, "Kids Mode", false);
 
     int cx = g_display.width / 2;
-    drawText("Time's up!", cx, (int)(g_display.height * 0.4),
-             getFontBigValue(), accentColor(), g_display.width - 40);
-    drawText("See you next time.", cx, (int)(g_display.height * 0.55),
-             getFontInfo(), COLOR_TIMESUP_GREEN, g_display.width - 40);
+    // The shell writes why play is locked: "time" (daily time used up) or
+    // "window" (outside the allowed hours, 2nd line = when play opens again).
+    char reason[16] = "time", opens[32] = "";
+    FILE *rf = fopen("/tmp/kidsmode_lock_reason", "r");
+    if (rf) {
+        if (fgets(reason, sizeof(reason), rf))
+            reason[strcspn(reason, "\r\n")] = 0;
+        if (fgets(opens, sizeof(opens), rf))
+            opens[strcspn(opens, "\r\n")] = 0;
+        fclose(rf);
+    }
+    if (strcmp(reason, "window") == 0) {
+        char line2[64];
+        if (opens[0])
+            snprintf(line2, sizeof(line2), "Play time opens again at %s.", opens);
+        else
+            snprintf(line2, sizeof(line2), "Come back during play hours.");
+        drawText("Not play time right now", cx, (int)(g_display.height * 0.4),
+                 getFontBigValue(), accentColor(), g_display.width - 40);
+        drawText(line2, cx, (int)(g_display.height * 0.55),
+                 getFontInfo(), COLOR_TIMESUP_GREEN, g_display.width - 40);
+    }
+    else {
+        drawText("Time's up!", cx, (int)(g_display.height * 0.4),
+                 getFontBigValue(), accentColor(), g_display.width - 40);
+        drawText("See you next time.", cx, (int)(g_display.height * 0.55),
+                 getFontInfo(), COLOR_TIMESUP_GREEN, g_display.width - 40);
+    }
 
     theme_renderFooter(screen);
 }
