@@ -21,6 +21,11 @@
 # ---------------------------------------------------------------------------
 
 sysdir=/mnt/SDCARD/.tmp_update
+
+# Onion keeps the user's time zone in config/.tz and only exports it for games.
+# Without it `date` reports UTC, which would put the play windows hours off.
+kidsmode_tz="$(cat "$sysdir/config/.tz" 2> /dev/null)"
+[ -n "$kidsmode_tz" ] && export TZ="$kidsmode_tz"
 miyoodir=/mnt/SDCARD/miyoo
 appdir=/mnt/SDCARD/App/KidsMode
 
@@ -3354,6 +3359,7 @@ cmd_arm() {
     # Flush writes after launch without holding the timer screen on display.
     (sleep 2; sync) &
     log "Kids Mode armed (weekday $(schedule_minutes weekday) min, weekend $(schedule_minutes weekend) min per day)."
+    log "Clock check: $(date '+%a %H:%M') (TZ=${TZ:-unset}); play window left: $(schedule_window_left) s."
 
     cmd_run
 }
